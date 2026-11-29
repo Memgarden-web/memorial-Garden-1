@@ -663,7 +663,11 @@ export function createHandler(getStore) {
         // For non-owners, hide pending tributes
         const tFiltered = isMine ? tList : tList.filter(t => !t.pending);
         const photos = rec ? rec.photos.map(i => i.includes("|") ? i.split("|")[1] : `/api/img/${b}/${i}`) : [];
-        return J({ m: rec ? pub(rec, me) : null, stats: { c: st.c, v: st.v, t: tFiltered, ev: rec ? rec.events : [], ph: photos, vid: rec ? (Array.isArray(rec.videos) ? rec.videos : []) : [], music: rec?.music||"", musicOn: !!rec?.musicOn, musicVolume: typeof rec?.musicVolume === "number" ? rec.musicVolume : 0.25, tributeMode: rec?.tributeMode||"open", coEditors: rec ? (Array.isArray(rec.coEditors) ? rec.coEditors : []) : [] } });
+        // Include the memorial owner's plan so the front-end can decide
+        // whether to show the Videos tab to visitors (visitors can view
+        // videos on paid-plan memorials but can't upload).
+        const memOwnerPlan = rec ? await userPlan(rec.owner) : "free";
+        return J({ m: rec ? pub(rec, me) : null, stats: { c: st.c, v: st.v, t: tFiltered, ev: rec ? rec.events : [], ph: photos, vid: rec ? (Array.isArray(rec.videos) ? rec.videos : []) : [], music: rec?.music||"", musicOn: !!rec?.musicOn, musicVolume: typeof rec?.musicVolume === "number" ? rec.musicVolume : 0.25, tributeMode: rec?.tributeMode||"open", coEditors: rec ? (Array.isArray(rec.coEditors) ? rec.coEditors : []) : [], ownerPlan: memOwnerPlan } });
       }
       if (method === "PATCH") {
         const r = await owned(b, me), j = await body();
@@ -747,7 +751,11 @@ export function createHandler(getStore) {
     // Stores video references in r.videos as { k, type, id, url, addedAt }.
     // type === "youtube": id is the YouTube video ID, rendered as iframe embed.
     // type === "cloudinary": id is the full Cloudinary URL, rendered as <video>.
-    // RESTRICTION: only paid plans (lifetime / family) can add videos.
+    // RESTRICTIONS:
+    //   - Only paid plans (lifetime / family) can add videos.
+    //   - YouTube links: unlimited on both Lifetime and Family.
+    //   - Device uploads (Cloudinary): Lifetime = max 5, Family = max 20.
+    //   - Total videos per memorial: capped at 30 (sanity ceiling).
     if (c === "videos") {
       const r = await owned(b, me);
       if (method === "POST") {
@@ -755,7 +763,11 @@ export function createHandler(getStore) {
         // the OWNER's plan determines what features are available).
         const ownerPlan = await userPlan(r.owner);
         if (!isPaidPlan(ownerPlan)) throw bad("Videos are available on the Lifetime and Family plans. Upgrade to add videos.", 403);
-        if ((r.videos || []).length >= 12) throw bad("Video limit reached (12).");
+        if ((r.videos || []).length >= 30) throw bad("Video limit reached (30). Please remove an existing video first.");
+        // Per-plan upload-count limits for Cloudinary (device uploads).
+        // YouTube links are unlimited on both paid plans.
+        const PLAN_UPLOAD_LIMITS = { lifetime: 5, family: 20 };
+        const uploadLimit = PLAN_UPLOAD_LIMITS[ownerPlan] || 0;
         const j = await body();
         const url = str(j.url || "", 1000, 10);
         // Detect the video source:
@@ -771,6 +783,14 @@ export function createHandler(getStore) {
           if ((r.videos || []).some(v => v.type === "youtube" && v.id === vidId)) throw bad("That video is already added to this memorial.");
         } else if (cloudMatch) {
           type = "cloudinary";
+          // Enforce per-plan upload-count limit for device uploads.
+          // (YouTube links are unlimited on both paid plans.)
+          const currentUploads = (r.videos || []).filter(v => v.type === "cloudinary").length;
+          if (currentUploads >= uploadLimit) {
+            const planLabel = ownerPlan === "family" ? "Family" : "Lifetime";
+            const upgradeHint = ownerPlan === "lifetime" ? " Upgrade to the Family plan for 20 uploads." : "";
+            throw bad(`Your ${planLabel} plan allows up to ${uploadLimit} uploaded video${uploadLimit === 1 ? "" : "s"} from your device. You already have ${currentUploads}.${upgradeHint}`, 403);
+          }
           // Use the full URL as the "id" for Cloudinary videos (rendered in <video src>)
           vidId = url;
           // De-dupe Cloudinary by URL
