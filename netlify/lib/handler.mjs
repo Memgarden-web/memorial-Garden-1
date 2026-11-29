@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 const scrypt = promisify(crypto.scrypt);
 
 const SEED = new Set(["bruce-warburton","richard-john-parrott","francis-zvomuya","nguby-naz-ngu","jinny-henson","margaret-ellis","theodore-p-hill","claire-bennett"]);
-const CATS = new Set(["Family","Veteran","Community hero"]);
+const CATS = new Set(["Family","Veteran","Community hero","Child loss","Pet loss"]);
 const MAXIMG = 400_000, DAY = 864e5, PAGE = 24;
 const hex = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 const rid = (n = 4) => crypto.randomBytes(n).toString("hex");
@@ -136,12 +136,28 @@ export function createHandler(getStore) {
     return s;
   };
   const yr = (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 1000 || n > 2100) throw bad("Invalid year."); return n; };
-  const pub = (r, me) => ({ id: r.id, name: r.name, b: r.b, d: r.d, cat: r.cat, story: r.story, pic: r.pv ? `/api/img/${r.id}/pic?v=${r.pv}` : "", accentColor: r.accentColor || "", mine: !!(me && r.owner === me.e), music: r.music||"", musicOn: !!r.musicOn, isPrivate: !!r.isPrivate, tributeMode: r.tributeMode||"open" });
-  const owned = async (id, me) => {
+  const pub = (r, me) => ({ id: r.id, name: r.name, b: r.b, d: r.d, cat: r.cat, story: r.story, pic: r.pv ? `/api/img/${r.id}/pic?v=${r.pv}` : "", accentColor: r.accentColor || "", mine: !!(me && r.owner === me.e), coEditor: !!(me && Array.isArray(r.coEditors) && r.coEditors.includes(me.e)), music: r.music||"", musicOn: !!r.musicOn, musicVolume: typeof r.musicVolume === "number" ? r.musicVolume : 0.25, isPrivate: !!r.isPrivate, tributeMode: r.tributeMode||"open", videos: Array.isArray(r.videos) ? r.videos : [], coEditors: Array.isArray(r.coEditors) ? r.coEditors : [] });
+  // Look up the signed-in user's plan (free / lifetime / family).
+  const userPlan = async (email) => {
+    if (!email) return "free";
+    const u = await db().get("u/" + hex(email.toLowerCase()), { type: "json" });
+    return (u && u.plan) || "free";
+  };
+  // Plan limits for memorial creation.
+  const PLAN_MEMORIAL_LIMITS = { free: 1, lifetime: 1, family: 5 };
+  // Check if a plan is paid (lifetime or family).
+  const isPaidPlan = (plan) => plan === "lifetime" || plan === "family";
+  // owned() — primary owner OR co-editor. Returns the memorial record.
+  // `opts.primaryOnly` — when true, only the primary owner passes (used for
+  // deleting the memorial and managing co-editors).
+  const owned = async (id, me, opts = {}) => {
     if (!me) throw bad("Please sign in.", 401);
     const r = await getRec(id);
     if (!r) throw bad("Not found.", 404);
-    if (r.owner !== me.e) throw bad("You do not have access to this memorial.", 403);
+    const isPrimary = r.owner === me.e;
+    const isCoEditor = !isPrimary && Array.isArray(r.coEditors) && r.coEditors.includes(me.e);
+    if (!isPrimary && !isCoEditor) throw bad("You do not have access to this memorial.", 403);
+    if (opts.primaryOnly && !isPrimary) throw bad("Only the memorial owner can do this.", 403);
     return r;
   };
   const saveRec = (r) => db().setJSON("m/" + r.id, r);
@@ -267,7 +283,14 @@ export function createHandler(getStore) {
       // the configured owner email so they can self-diagnose "not authorised".
       // First char + domain (k***@yahoo.com) — never exposes the full address.
       const ownerHint = me && ownerEmail ? ownerEmail.replace(/^(.)([^@]*)(@.+)$/, (_, a, _b, c) => a + "***" + c) : null;
-      return J({ email: me ? me.e : null, siteOwner: isOwner, ownerHint });
+      // Also expose the signed-in user's plan (free / lifetime / family) so
+      // the front-end can show "Your plan" in the User Admin portal.
+      let plan = "free";
+      if (me) {
+        const u = await db().get("u/" + hex(me.e), { type: "json" });
+        if (u && u.plan) plan = u.plan;
+      }
+      return J({ email: me ? me.e : null, siteOwner: isOwner, ownerHint, plan });
     }
     if (a === "logout" && method === "POST") return J({ ok: true }, 200, setCookie("", 0));
 
@@ -383,7 +406,16 @@ export function createHandler(getStore) {
     if (a === "site-config") {
       if (method === "GET") {
         const cfg = (await db().get("site/config", { type: "json" })) || {};
-        return J({ config: { plans: cfg.plans || DEFAULT_PLANS, tagline: cfg.tagline || "", supportEmail: cfg.supportEmail || "admin@kwickbiz.biz" } });
+        // Cloudinary config — these are PUBLIC values (an unsigned upload
+        // preset is designed to be used from the browser). The security
+        // comes from the preset's own settings (allowed formats, max file
+        // size, folder, etc.) which are configured in the Cloudinary
+        // console, not here. Exposing these lets the front-end upload
+        // audio/video files directly to Cloudinary without going through
+        // our API (bypassing the API's request-size limit).
+        const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || "").trim();
+        const uploadPreset = (process.env.CLOUDINARY_UPLOAD_PRESET || "").trim();
+        return J({ config: { plans: cfg.plans || DEFAULT_PLANS, tagline: cfg.tagline || "", supportEmail: cfg.supportEmail || "admin@kwickbiz.biz", cloudinary: { cloudName, uploadPreset } } });
       }
       if (b === "plan" && method === "PATCH") {
         requireOwner();
@@ -588,7 +620,17 @@ export function createHandler(getStore) {
           const c = String(j.accentColor).trim();
           if (/^#[0-9a-fA-F]{6}$/.test(c)) accentColor = c;
         }
-        const rec = { id, name: first + " " + last, b: bY, d: dY, cat: j.cat, story: str(j.story || "Remembered with love.", 5000, 1), owner: me.e, pv: 0, accentColor, photos: [], events: [], created: Date.now() };
+        // Enforce plan-based memorial creation limit.
+        const plan = await userPlan(me.e);
+        const limit = PLAN_MEMORIAL_LIMITS[plan] || 1;
+        const { blobs: memBlobs } = await db().list({ prefix: "m/" });
+        const allRecs = (await Promise.all(memBlobs.map((x) => db().get(x.key, { type: "json" })))).filter(Boolean);
+        const userMemCount = allRecs.filter((r) => r.owner === me.e).length;
+        if (userMemCount >= limit) {
+          const planLabel = plan === "free" ? "Free" : plan === "lifetime" ? "Lifetime" : "Family";
+          throw bad(`Your ${planLabel} plan allows up to ${limit} memorial${limit === 1 ? "" : "s"}. You already have ${userMemCount}. ${plan === "family" ? "Delete an existing memorial or" : ""} upgrade to the ${plan === "free" ? "Lifetime" : "Family"} plan to create more.`, 403);
+        }
+        const rec = { id, name: first + " " + last, b: bY, d: dY, cat: j.cat, story: str(j.story || "Remembered with love.", 5000, 1), owner: me.e, pv: 0, accentColor, photos: [], videos: [], events: [], coEditors: [], created: Date.now() };
         if (j.pic) { await putImg(id + "/pic", j.pic); rec.pv = Date.now(); }
         await saveRec(rec);
         // Welcome email (non-blocking)
@@ -621,7 +663,7 @@ export function createHandler(getStore) {
         // For non-owners, hide pending tributes
         const tFiltered = isMine ? tList : tList.filter(t => !t.pending);
         const photos = rec ? rec.photos.map(i => i.includes("|") ? i.split("|")[1] : `/api/img/${b}/${i}`) : [];
-        return J({ m: rec ? pub(rec, me) : null, stats: { c: st.c, v: st.v, t: tFiltered, ev: rec ? rec.events : [], ph: photos, music: rec?.music||"", musicOn: !!rec?.musicOn, tributeMode: rec?.tributeMode||"open" } });
+        return J({ m: rec ? pub(rec, me) : null, stats: { c: st.c, v: st.v, t: tFiltered, ev: rec ? rec.events : [], ph: photos, vid: rec ? (Array.isArray(rec.videos) ? rec.videos : []) : [], music: rec?.music||"", musicOn: !!rec?.musicOn, musicVolume: typeof rec?.musicVolume === "number" ? rec.musicVolume : 0.25, tributeMode: rec?.tributeMode||"open", coEditors: rec ? (Array.isArray(rec.coEditors) ? rec.coEditors : []) : [] } });
       }
       if (method === "PATCH") {
         const r = await owned(b, me), j = await body();
@@ -632,7 +674,7 @@ export function createHandler(getStore) {
         await saveRec(r);
         return J({ ok: true });
       }
-      if (method === "DELETE") { const r = await owned(b, me); await removeMemorial(r.id); return J({ ok: true }); }
+      if (method === "DELETE") { const r = await owned(b, me, { primaryOnly: true }); await removeMemorial(r.id); return J({ ok: true }); }
       throw bad("Method not allowed.", 405);
     }
 
@@ -701,11 +743,91 @@ export function createHandler(getStore) {
       if (method === "DELETE" && d) { r.events = r.events.filter((e) => e.k !== d); await saveRec(r); return J({ ok: true }); }
     }
 
+    // ---- videos (YouTube links OR Cloudinary uploads) ----
+    // Stores video references in r.videos as { k, type, id, url, addedAt }.
+    // type === "youtube": id is the YouTube video ID, rendered as iframe embed.
+    // type === "cloudinary": id is the full Cloudinary URL, rendered as <video>.
+    // RESTRICTION: only paid plans (lifetime / family) can add videos.
+    if (c === "videos") {
+      const r = await owned(b, me);
+      if (method === "POST") {
+        // Check the memorial owner's plan (not the co-editor's plan —
+        // the OWNER's plan determines what features are available).
+        const ownerPlan = await userPlan(r.owner);
+        if (!isPaidPlan(ownerPlan)) throw bad("Videos are available on the Lifetime and Family plans. Upgrade to add videos.", 403);
+        if ((r.videos || []).length >= 12) throw bad("Video limit reached (12).");
+        const j = await body();
+        const url = str(j.url || "", 1000, 10);
+        // Detect the video source:
+        // 1. YouTube (watch, youtu.be, embed, shorts)
+        // 2. Cloudinary (res.cloudinary.com/...)
+        const ytMatch = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
+        const cloudMatch = /^https:\/\/res\.cloudinary\.com\/[^/]+\/video\/upload\//.test(url);
+        let type, vidKey, vidId;
+        if (ytMatch) {
+          type = "youtube";
+          vidId = ytMatch[1];
+          // De-dupe YouTube by video ID
+          if ((r.videos || []).some(v => v.type === "youtube" && v.id === vidId)) throw bad("That video is already added to this memorial.");
+        } else if (cloudMatch) {
+          type = "cloudinary";
+          // Use the full URL as the "id" for Cloudinary videos (rendered in <video src>)
+          vidId = url;
+          // De-dupe Cloudinary by URL
+          if ((r.videos || []).some(v => v.type === "cloudinary" && v.id === vidId)) throw bad("That video is already added to this memorial.");
+        } else {
+          throw bad("Please paste a valid YouTube link or upload a video file. Supported: YouTube (youtube.com/watch?v=..., youtu.be/..., shorts) or Cloudinary uploads.");
+        }
+        const key = `v-${Date.now()}-${rid(3)}`;
+        r.videos = [...(r.videos || []), { k: key, type, id: vidId, url, addedAt: Date.now() }];
+        await saveRec(r);
+        return J({ ok: true, k: key }, 201);
+      }
+      if (method === "DELETE" && d && /^[A-Za-z0-9_-]+$/.test(d)) {
+        r.videos = (r.videos || []).filter(v => v.k !== d);
+        await saveRec(r);
+        return J({ ok: true });
+      }
+    }
+    // ---- co-editors (Family plan feature: invite co-editors per memorial) ----
+    // The primary owner can add/remove co-editor emails. Co-editors get full
+    // edit access (same as owner) except they cannot delete the memorial or
+    // manage co-editors. The owner's plan must be Family to use this feature.
+    if (c === "coeditors") {
+      const r = await owned(b, me, { primaryOnly: true });
+      if (method === "POST") {
+        const ownerPlan = await userPlan(r.owner);
+        if (!isPaidPlan(ownerPlan) || ownerPlan !== "family") throw bad("Co-editors are available on the Family plan only. Upgrade to invite co-editors.", 403);
+        if ((r.coEditors || []).length >= 10) throw bad("Co-editor limit reached (10).");
+        const j = await body();
+        const email = str(j.email || "", 254, 3).toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad("Please enter a valid email address.");
+        if (email === r.owner) throw bad("You cannot add yourself as a co-editor.");
+        if ((r.coEditors || []).includes(email)) throw bad("That email is already a co-editor.");
+        r.coEditors = [...(r.coEditors || []), email];
+        await saveRec(r);
+        return J({ ok: true }, 201);
+      }
+      if (method === "DELETE" && d) {
+        const email = decodeURIComponent(d).toLowerCase();
+        r.coEditors = (r.coEditors || []).filter(e => e !== email);
+        await saveRec(r);
+        return J({ ok: true });
+      }
+    }
+
     // ---- dashboard settings (music, visibility, tribute mode) ----
     if (c === "settings" && method === "PATCH") {
       const r = await owned(b, me), j = await body();
       if ("music" in j) r.music = str(j.music || "", 500);
       if ("musicOn" in j) r.musicOn = !!j.musicOn;
+      if ("musicVolume" in j) {
+        // Accept 0–100 (percent) or 0–1 (fraction); store as a fraction 0–1.
+        let v = Number(j.musicVolume);
+        if (!Number.isFinite(v)) v = 0.25;
+        if (v > 1) v = v / 100; // treat 25 as 25%
+        r.musicVolume = Math.max(0, Math.min(1, v));
+      }
       if ("isPrivate" in j) r.isPrivate = !!j.isPrivate;
       if ("tributeMode" in j) {
         if (!["open","moderated","closed"].includes(j.tributeMode)) throw bad("Invalid tribute mode.");

@@ -18,6 +18,46 @@ Or: `npm install && npx netlify-cli deploy --prod`
 | Variable | Description |
 |---|---|
 | `CONTACT_TO_EMAIL` | Email address that receives Contact Us form submissions. If not set, falls back to `SITE_OWNER_EMAIL`, then to `admin@kwickbiz.biz`. Useful if you want contact messages to go to a different inbox (e.g. `support@kwickbiz.biz`) than the site owner. |
+| `CLOUDINARY_CLOUD_NAME` | Your Cloudinary cloud name. Required for audio/video uploads from user devices. See "Cloudinary uploads" below. |
+| `CLOUDINARY_UPLOAD_PRESET` | The name of an **unsigned** upload preset created in your Cloudinary console. Required for audio/video uploads from user devices. See "Cloudinary uploads" below. |
+
+## Cloudinary uploads (audio & video from user devices)
+
+Users can upload audio files (for memorial background music) and video files (for the Videos tab) directly from their devices via Cloudinary's unsigned upload API. Files go straight from the browser to Cloudinary, bypassing the API's request-size limit.
+
+### Setup (5 minutes in your Cloudinary console)
+
+1. Log in to Cloudinary → note your **Cloud Name** at the top of the dashboard.
+2. Settings (gear icon, bottom-left) → Upload → "Upload presets" → **Add upload preset**.
+3. Set **Signing mode** to **Unsigned**.
+4. Copy the preset name (e.g., `memorial_media`).
+5. Under "Allowed formats" add: `mp3, wav, m4a, ogg, mp4, mov, webm`.
+6. Set **Max file size** to `25000000` (25 MB).
+7. Save.
+8. In Netlify → Site config → Environment variables, add:
+   - `CLOUDINARY_CLOUD_NAME` = your cloud name
+   - `CLOUDINARY_UPLOAD_PRESET` = `memorial_media` (or whatever you named it)
+9. Trigger a clear-cache redeploy.
+
+If either env var is missing, the upload buttons are hidden and only the existing YouTube-link / URL-paste options are shown. So this is a graceful enhancement — no regression if Cloudinary isn't configured.
+
+### Plan restrictions (unchanged)
+
+- **Music uploads:** available to all plans (music isn't a paid feature).
+- **Video uploads:** Lifetime & Family plans only (same as YouTube links). Free users see "Upgrade to add videos →".
+
+## Memorial categories
+The site supports 5 categories (configured in `netlify/lib/handler.mjs` → `CATS` set):
+- **Family** — the default, for loved ones
+- **Veteran** — for those who served
+- **Community hero** — for community figures
+- **Child loss** — for children (added in this release)
+- **Pet loss** — for beloved companions (added in this release; the Garden site has a dedicated Pets Memorial Garden section)
+
+## Video support
+Videos are added as **YouTube links** (not device uploads) to avoid copyright and storage issues. The memorial owner pastes a YouTube URL in the Videos tab; the video is rendered as an embedded YouTube player on the memorial page. Supported URL formats: `youtube.com/watch?v=...`, `youtu.be/...`, `youtube.com/shorts/...`.
+
+Device video uploads are not currently supported due to the API's 1.5 MB request size limit. Scoping that would require either bumping the limit significantly or implementing direct-to-blob uploads with presigned URLs — a separate, larger piece of work.
 
 ## What's new in this release
 
