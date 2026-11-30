@@ -519,12 +519,14 @@ export function createHandler(getStore) {
         return J({ ok: true });
       }
       if (b === "users" && method === "GET") {
+        // Per-blob .catch(() => null): a single unreadable/corrupt record
+        // must not take the whole signups table down again.
         const { blobs } = await db().list({ prefix: "u/" });
-        const all = (await Promise.all(blobs.map((x) => db().get(x.key, { type: "json" })))).filter(Boolean);
+        const all = (await Promise.all(blobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
         all.sort((x, y) => (y.created || 0) - (x.created || 0));
         // For each user, look up their memorials to include the names.
-const memBlobs = await db().list({ prefix: "m/" });
-const allMems = (await Promise.all(memBlobs.map((x) => db().get(x.key, { type: "json" })))).filter(Boolean);
+const { blobs: memBlobs } = await db().list({ prefix: "m/" });
+const allMems = (await Promise.all(memBlobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
 const userList = all.slice(0, 200).map((u) => {
   const userMems = allMems.filter((r) => r.owner === u.email);
   return { email: u.email, plan: u.plan || "free", created: u.created, memorials: userMems.map((r) => r.name) };
