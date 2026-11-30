@@ -849,7 +849,7 @@ return J({ list: userList });
         r.coEditors = [...(r.coEditors || []), email];
         await saveRec(r);
         // Send invitation email (non-blocking, best-effort)
-        coEditorInviteEmail(email, r.owner, r.name, r.id, origin).catch(() => {});
+        coEditorInviteEmail(email, r.owner, r.name, origin).catch(() => {});
         return J({ ok: true }, 201);
       }
       if (method === "DELETE" && d) {
