@@ -57,6 +57,21 @@ const tributeEmail = (ownerEmail, tributerName, memName, msg, memId, origin) => 
     <p>You can manage or moderate tributes from the memorial's admin page.</p>`),
 });
 
+// Co-editor invitation email — sent when a memorial owner invites someone
+// to co-edit their memorial. The invitee clicks the link, signs in (or signs
+// up) with the invited email, and the memorial appears in their My Memorials.
+const coEditorInviteEmail = (toEmail, ownerEmail, memName, origin) => sendEmail({
+  to: toEmail,
+  subject: `${ownerEmail} invited you to co-edit a memorial on Sweet Solace`,
+  html: emailBase(`<h1>You've been invited to co-edit a memorial 🌿</h1>
+    <p><strong>${ownerEmail}</strong> has invited you to help manage the memorial for <strong>${memName}</strong> on Sweet Solace.</p>
+    <p>As a co-editor, you can add and manage photos, videos, timeline moments, edit the life story, and moderate tributes.</p>
+    <p>To get started, sign in (or create an account) using this email address: <strong>${toEmail}</strong></p>
+    <a class="btn" href="${origin}/signin">Sign in to Sweet Solace</a>
+    <p>If you don't have an account yet, you can create one by signing up with this email. The memorial will appear in your "My Memorials" list automatically.</p>
+    <p style="font-size:12px;color:#94a3b8;margin-top:16px">If you weren't expecting this invitation, you can safely ignore this email.</p>`),
+});
+
 const resetEmail = (toEmail, token, origin) => sendEmail({
   to: toEmail,
   subject: "Reset your Sweet Solace password",
@@ -833,6 +848,8 @@ return J({ list: userList });
         if ((r.coEditors || []).includes(email)) throw bad("That email is already a co-editor.");
         r.coEditors = [...(r.coEditors || []), email];
         await saveRec(r);
+        // Send invitation email (non-blocking, best-effort)
+        coEditorInviteEmail(email, r.owner, r.name, r.id, origin).catch(() => {});
         return J({ ok: true }, 201);
       }
       if (method === "DELETE" && d) {
