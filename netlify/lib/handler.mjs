@@ -550,6 +550,32 @@ return J({ list: userList });
         await db().delete("u/" + hex(targetEmail));
         return J({ ok: true, deletedMemorials: userMems.length });
       }
+      // ---- testimonials vetting (site-admin only) ----
+      if (b === "testimonials" && method === "GET") {
+        const { blobs } = await db().list({ prefix: "t/" });
+        const all = (await Promise.all(blobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+        all.sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+        return J({ list: all.map((r) => ({ id: r.id, name: r.name, body: r.body, rating: r.rating || 5, status: r.status, email: r.email || "", createdAt: r.createdAt })) });
+      }
+      if (b === "testimonials" && c && d === "approve" && method === "POST") {
+        const rec = await db().get("t/" + c, { type: "json" });
+        if (!rec) throw bad("Testimonial not found.", 404);
+        rec.status = "approved";
+        rec.approvedAt = Date.now();
+        await db().setJSON("t/" + c, rec);
+        return J({ ok: true });
+      }
+      if (b === "testimonials" && c && d === "decline" && method === "POST") {
+        const rec = await db().get("t/" + c, { type: "json" });
+        if (!rec) throw bad("Testimonial not found.", 404);
+        rec.status = "declined";
+        await db().setJSON("t/" + c, rec);
+        return J({ ok: true });
+      }
+      if (b === "testimonials" && c && d === "delete" && method === "DELETE") {
+        await db().delete("t/" + c);
+        return J({ ok: true });
+      }
       throw bad("Not found.", 404);
     }
 
@@ -584,36 +610,6 @@ return J({ list: userList });
       }
       return J({ ok: true, id, status: "pending" });
     }
-    if (a === "site-admin" && b === "testimonials") {
-      requireOwner();
-      if (method === "GET") {
-        const { blobs } = await db().list({ prefix: "t/" });
-        const all = (await Promise.all(blobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
-        all.sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
-        return J({ list: all.map((r) => ({ id: r.id, name: r.name, body: r.body, rating: r.rating || 5, status: r.status, email: r.email || "", createdAt: r.createdAt })) });
-      }
-      if (c && d === "approve" && method === "POST") {
-        const rec = await db().get("t/" + c, { type: "json" });
-        if (!rec) throw bad("Testimonial not found.", 404);
-        rec.status = "approved";
-        rec.approvedAt = Date.now();
-        await db().setJSON("t/" + c, rec);
-        return J({ ok: true });
-      }
-      if (c && d === "decline" && method === "POST") {
-        const rec = await db().get("t/" + c, { type: "json" });
-        if (!rec) throw bad("Testimonial not found.", 404);
-        rec.status = "declined";
-        await db().setJSON("t/" + c, rec);
-        return J({ ok: true });
-      }
-      if (c && d === "delete" && method === "DELETE") {
-        await db().delete("t/" + c);
-        return J({ ok: true });
-      }
-      throw bad("Not found.", 404);
-    }
-
     if (a === "webhook" && method === "POST") {
       const raw = await req.text();
       const secret = process.env.HANDYPAY_WEBHOOK_SECRET;
