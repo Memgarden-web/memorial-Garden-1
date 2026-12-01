@@ -553,6 +553,67 @@ return J({ list: userList });
       throw bad("Not found.", 404);
     }
 
+
+    // ---- testimonials (public read, signed-in submit, owner vetting) ----
+    // Storage: blobs under prefix "t/" with shape
+    //   { id, name, body, rating, status: "pending"|"approved", email, createdAt }
+    // (email is the submitter's email; never returned to the public list.)
+    if (a === "testimonials" && method === "GET") {
+      const { blobs } = await db().list({ prefix: "t/" });
+      const all = (await Promise.all(blobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+      const approved = all.filter((r) => r && r.status === "approved").sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+      return J({ list: approved.map((r) => ({ id: r.id, name: r.name, body: r.body, rating: r.rating || 5, createdAt: r.createdAt })) });
+    }
+    if (a === "testimonials" && method === "POST") {
+      if (!me) throw bad("Please sign in to share your story.", 401);
+      const j = await body();
+      const name = String(j.name || "").trim().slice(0, 80);
+      const text = String(j.body || "").trim().slice(0, 1000);
+      if (!name) throw bad("Please enter the name you want shown with your story.");
+      if (text.length < 10) throw bad("Please write a few sentences about your experience.");
+      // Rate limit: 3 testimonials per user per day, 10 per IP per hour.
+      await gate("tm-user:" + me.e, 3, 864e5);
+      await gate("tm-ip:" + ip, 10, 36e5);
+      const id = rid(8);
+      const rec = { id, name, body: text, rating: Math.max(1, Math.min(5, +j.rating || 5)), status: "pending", email: me.e, createdAt: Date.now() };
+      await db().setJSON("t/" + id, rec);
+      // Best-effort notification to the site owner so they know to vet it.
+      const ownerEmail = (process.env.SITE_OWNER_EMAIL || "").trim();
+      if (ownerEmail) {
+        sendEmail({ to: ownerEmail, subject: "New testimonial awaiting review", html: emailBase(`<h1>New testimonial from ${name}</h1><p>${text.replace(/</g,"&lt;")}</p><p>Submitted by ${me.e}. Review it on the Site Admin dashboard.</p>`) }).catch(() => {});
+      }
+      return J({ ok: true, id, status: "pending" });
+    }
+    if (a === "site-admin" && b === "testimonials") {
+      requireOwner();
+      if (method === "GET") {
+        const { blobs } = await db().list({ prefix: "t/" });
+        const all = (await Promise.all(blobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+        all.sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+        return J({ list: all.map((r) => ({ id: r.id, name: r.name, body: r.body, rating: r.rating || 5, status: r.status, email: r.email || "", createdAt: r.createdAt })) });
+      }
+      if (c && d === "approve" && method === "POST") {
+        const rec = await db().get("t/" + c, { type: "json" });
+        if (!rec) throw bad("Testimonial not found.", 404);
+        rec.status = "approved";
+        rec.approvedAt = Date.now();
+        await db().setJSON("t/" + c, rec);
+        return J({ ok: true });
+      }
+      if (c && d === "decline" && method === "POST") {
+        const rec = await db().get("t/" + c, { type: "json" });
+        if (!rec) throw bad("Testimonial not found.", 404);
+        rec.status = "declined";
+        await db().setJSON("t/" + c, rec);
+        return J({ ok: true });
+      }
+      if (c && d === "delete" && method === "DELETE") {
+        await db().delete("t/" + c);
+        return J({ ok: true });
+      }
+      throw bad("Not found.", 404);
+    }
+
     if (a === "webhook" && method === "POST") {
       const raw = await req.text();
       const secret = process.env.HANDYPAY_WEBHOOK_SECRET;
