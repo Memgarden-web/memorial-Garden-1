@@ -579,7 +579,14 @@ return J({ list: userList });
       // ---- chat-kb admin (owner only) — virtual customer support training ----
       if (b === "chat-kb" && method === "GET") {
         const cfg = await db().get("site/chat-kb", { type: "json" }).catch(() => null);
-        return J({ systemPrompt: cfg?.systemPrompt || "", knowledgeBase: cfg?.knowledgeBase || "", updatedAt: cfg?.updatedAt || null, hasKey: !!process.env.ZAI_API_KEY });
+        return J({
+          systemPrompt: cfg?.systemPrompt || "",
+          knowledgeBase: cfg?.knowledgeBase || "",
+          updatedAt: cfg?.updatedAt || null,
+          hasKey: !!process.env.ZAI_API_KEY,
+          baseUrl: process.env.ZAI_API_BASE_URL || "https://api.z.ai/api/paas/v4 (default)",
+          model: process.env.ZAI_MODEL || "glm-5.3-flash (default)",
+        });
       }
       if (b === "chat-kb" && method === "PATCH") {
         const j = await body();
@@ -629,17 +636,37 @@ return J({ list: userList });
     //   { systemPrompt: string, knowledgeBase: string, updatedAt: number }
     // If neither ZAI_API_KEY nor the KB is configured, the endpoint falls back to
     // a friendly "agent offline" reply pointing to admin@kwickbiz.biz.
+    //
+    // The Z.ai API is OpenAI-compatible. We call it directly with fetch()
+    // instead of using the z-ai-web-dev-sdk's ZAI.create() — because
+    // ZAI.create() reads from a .z-ai-config JSON file (not env vars),
+    // which doesn't exist on Netlify. Calling the API directly means
+    // the API key and base URL come from env vars, which is how Netlify
+    // manages secrets.
     async function callZaiChat(messages) {
-      // Lazy import so the module never crashes the function if the SDK isn't
-      // installed (e.g. before the user runs `npm install`).
-      const ZAI = (await import("z-ai-web-dev-sdk")).default;
-      const zai = await ZAI.create();
-      const completion = await zai.chat.completions.create({
-        messages,
-        thinking: { type: "disabled" },
-        stream: false,
+      const apiKey = process.env.ZAI_API_KEY;
+      const baseUrl = (process.env.ZAI_API_BASE_URL || "https://api.z.ai/api/paas/v4").replace(/\/+$/, "");
+      const model = process.env.ZAI_MODEL || "glm-5.3-flash";
+      const url = `${baseUrl}/chat/completions`;
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          thinking: { type: "disabled" },
+          stream: false,
+        }),
       });
-      return completion.choices?.[0]?.message?.content || "";
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => "");
+        throw new Error(`Z.ai API ${response.status}: ${errorBody.slice(0, 500)}`);
+      }
+      const data = await response.json();
+      return data.choices?.[0]?.message?.content || "";
     }
 
     if (a === "chat" && method === "POST") {
@@ -683,7 +710,11 @@ return J({ list: userList });
         return J({ reply: reply || "I'm sorry, I didn't quite catch that — could you rephrase?", offline: false });
       } catch (e) {
         console.error("chat LLM error", e?.message || e);
-        return J({ reply: "I'm having trouble reaching the AI service right now. Please try again in a moment, or email admin@kwickbiz.biz for help. 🌿", offline: true });
+        // Include the error detail in the reply so the site owner can see
+        // what's going wrong (e.g. 401 bad key, 429 rate limit, etc.).
+        // The error message is short and only shown to whoever's chatting.
+        const errDetail = String(e?.message || e || "").slice(0, 200);
+        return J({ reply: "I'm having trouble reaching the AI service right now. Error: " + errDetail + " — please email admin@kwickbiz.biz if this keeps happening. 🌿", offline: true });
       }
     }
 
