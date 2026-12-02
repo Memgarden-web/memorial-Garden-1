@@ -23,3 +23,19 @@
 /* Issue 35: square memorial tiles + subtle hover shadow */
 .aspect-square{aspect-ratio:1/1}
 .hover\:shadow-md:hover{--tw-shadow:0 4px 6px -1px rgba(0,0,0,.1),0 2px 4px -2px rgba(0,0,0,.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color),0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}
+
+/* Issue 40: chat widget opacity classes */
+.bg-white\/20{background-color:hsla(0,0%,100%,.2)}
+.bg-white\/30{background-color:hsla(0,0%,100%,.3)}
+.bg-white\/40{background-color:hsla(0,0%,100%,.4)}
+.hover\:bg-white\/40:hover{background-color:hsla(0,0%,100%,.4)}
+.border-white\/40{border-color:hsla(0,0%,100%,.4)}
+.bg-sky-50\/40{background-color:rgba(240,249,255,.4)}
+.shadow-sky-500\/40{--tw-shadow-color:rgba(14,165,233,.4);--tw-shadow:var(--tw-shadow-colored)}
+.shadow-sky-500\/40{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}
+
+/* Issue 40: chat widget missing size classes */
+.w-7{width:1.75rem}
+.h-7{height:1.75rem}
+.w-9{width:2.25rem}
+.h-9{height:2.25rem}
