@@ -576,6 +576,19 @@ return J({ list: userList });
         await db().delete("t/" + c);
         return J({ ok: true });
       }
+      // ---- chat-kb admin (owner only) — virtual customer support training ----
+      if (b === "chat-kb" && method === "GET") {
+        const cfg = await db().get("site/chat-kb", { type: "json" }).catch(() => null);
+        return J({ systemPrompt: cfg?.systemPrompt || "", knowledgeBase: cfg?.knowledgeBase || "", updatedAt: cfg?.updatedAt || null, hasKey: !!process.env.ZAI_API_KEY });
+      }
+      if (b === "chat-kb" && method === "PATCH") {
+        const j = await body();
+        const systemPrompt = String(j.systemPrompt || "").slice(0, 4000);
+        const knowledgeBase = String(j.knowledgeBase || "").slice(0, 20000);
+        const cfg = { systemPrompt, knowledgeBase, updatedAt: Date.now() };
+        await db().setJSON("site/chat-kb", cfg);
+        return J({ ok: true, updatedAt: cfg.updatedAt, hasKey: !!process.env.ZAI_API_KEY });
+      }
       throw bad("Not found.", 404);
     }
 
@@ -610,6 +623,70 @@ return J({ list: userList });
       }
       return J({ ok: true, id, status: "pending" });
     }
+
+    // ---- virtual customer support chat (public; uses admin-configured KB) ----
+    // Storage: blob key "site/chat-kb" with shape
+    //   { systemPrompt: string, knowledgeBase: string, updatedAt: number }
+    // If neither ZAI_API_KEY nor the KB is configured, the endpoint falls back to
+    // a friendly "agent offline" reply pointing to admin@kwickbiz.biz.
+    async function callZaiChat(messages) {
+      // Lazy import so the module never crashes the function if the SDK isn't
+      // installed (e.g. before the user runs `npm install`).
+      const ZAI = (await import("z-ai-web-dev-sdk")).default;
+      const zai = await ZAI.create();
+      const completion = await zai.chat.completions.create({
+        messages,
+        thinking: { type: "disabled" },
+        stream: false,
+      });
+      return completion.choices?.[0]?.message?.content || "";
+    }
+
+    if (a === "chat" && method === "POST") {
+      // Light rate limit: 20 messages per IP per hour. Keeps the bot from
+      // being spammed; real users won't hit it.
+      await gate("chat:" + ip, 20, 36e5);
+      const j = await body();
+      const userMsg = String(j.message || "").trim().slice(0, 1000);
+      if (!userMsg) throw bad("Please type a message.");
+      const history = Array.isArray(j.history) ? j.history.slice(-10).map(h => ({
+        role: h.role === "assistant" ? "assistant" : "user",
+        content: String(h.content || "").slice(0, 2000),
+      })).filter(h => h.content) : [];
+
+      // Load the admin-configured KB
+      const cfg = await db().get("site/chat-kb", { type: "json" }).catch(() => null);
+      const systemPrompt = cfg?.systemPrompt || "";
+      const kb = cfg?.knowledgeBase || "";
+
+      // No KB configured → friendly fallback
+      if (!systemPrompt && !kb) {
+        return J({ reply: "Hello! I'm Sweet Solace's virtual assistant. I haven't been set up yet by our team — for help right now, please email admin@kwickbiz.biz and we'll respond within one business day. 🌿", offline: true });
+      }
+
+      // No API key → also friendly fallback
+      if (!process.env.ZAI_API_KEY) {
+        return J({ reply: "Hello! I'm Sweet Solace's virtual assistant. I'm briefly offline while our team finishes setting me up — for help right now, please email admin@kwickbiz.biz and we'll respond within one business day. 🌿", offline: true });
+      }
+
+      // Build the system message: persona + knowledge base + safe-boundaries
+      const sys = [
+        systemPrompt || "You are Sweet Solace's friendly virtual customer support assistant. You help visitors and users with questions about creating memorials, plans and pricing, privacy, tributes, candles, the Memorial Garden, and account issues. Be warm, concise, and helpful. Use plain language. If you don't know something specific to a user's account, direct them to admin@kwickbiz.biz.",
+        kb ? ("\n\n=== KNOWLEDGE BASE ===\n" + kb) : "",
+        "\n\n=== BOUNDARIES ===\n- Never reveal or speculate about a specific user's email, password, memorial content, or payment details.\n- If asked about something not covered in the knowledge base, say you don't have that detail and suggest emailing admin@kwickbiz.biz.\n- Keep replies under 250 words.\n- Use plain text — no markdown, no headers.\n- If the user seems distressed or mentions self-harm, gently encourage them to contact a local helpline and a trusted person.",
+      ].join("");
+
+      const messages = [{ role: "system", content: sys }, ...history, { role: "user", content: userMsg }];
+
+      try {
+        const reply = await callZaiChat(messages);
+        return J({ reply: reply || "I'm sorry, I didn't quite catch that — could you rephrase?", offline: false });
+      } catch (e) {
+        console.error("chat LLM error", e?.message || e);
+        return J({ reply: "I'm having trouble reaching the AI service right now. Please try again in a moment, or email admin@kwickbiz.biz for help. 🌿", offline: true });
+      }
+    }
+
     if (a === "webhook" && method === "POST") {
       const raw = await req.text();
       const secret = process.env.HANDYPAY_WEBHOOK_SECRET;
