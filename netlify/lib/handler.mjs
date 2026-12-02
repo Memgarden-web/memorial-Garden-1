@@ -586,6 +586,7 @@ return J({ list: userList });
           hasKey: !!process.env.ZAI_API_KEY,
           baseUrl: process.env.ZAI_API_BASE_URL || "https://api.z.ai/api/paas/v4 (default)",
           model: process.env.ZAI_MODEL || "glm-5.3-flash (default)",
+          reasoningEffort: process.env.ZAI_REASONING_EFFORT || "low (default)",
         });
       }
       if (b === "chat-kb" && method === "PATCH") {
@@ -647,6 +648,9 @@ return J({ list: userList });
       const apiKey = process.env.ZAI_API_KEY;
       const baseUrl = (process.env.ZAI_API_BASE_URL || "https://api.z.ai/api/paas/v4").replace(/\/+$/, "");
       const model = process.env.ZAI_MODEL || "glm-5.3-flash";
+      // The reasoning effort level for thinking-enabled models (glm-5.3, glm-5.3-flash, glm-5.4).
+      // low = fastest and cheapest, max = deepest reasoning. Default "low" keeps the chatbot snappy.
+      const reasoningEffort = process.env.ZAI_REASONING_EFFORT || "low";
       const url = `${baseUrl}/chat/completions`;
       const response = await fetch(url, {
         method: "POST",
@@ -657,7 +661,12 @@ return J({ list: userList });
         body: JSON.stringify({
           model,
           messages,
-          thinking: { type: "disabled" },
+          // GLM-5.3 family models ALWAYS think — sending thinking.type:"disabled"
+          // returns HTTP 400 error 1210. Send thinking:"enabled" with a low
+          // reasoning_effort so the model stays fast and cheap. (Older models
+          // that accept "disabled" also accept "enabled" so this is safe.)
+          thinking: { type: "enabled" },
+          reasoning_effort: reasoningEffort,
           stream: false,
         }),
       });
