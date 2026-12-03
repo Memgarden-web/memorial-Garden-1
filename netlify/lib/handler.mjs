@@ -15,14 +15,21 @@ class HttpError extends Error { constructor(status, msg) { super(msg); this.stat
 const bad = (m, s = 400) => new HttpError(s, m);
 
 // ---- email via Resend ----
-async function sendEmail({ to, subject, html }) {
+async function sendEmail({ to, subject, html, attachments }) {
   const key = process.env.RESEND_API_KEY;
   if (!key) { console.warn("RESEND_API_KEY not set — skipping email"); return; }
   const from = process.env.RESEND_FROM || "Sweet Solace <noreply@sweetsolace.com>";
+  const payload = { from, to, subject, html };
+  if (Array.isArray(attachments) && attachments.length) {
+    payload.attachments = attachments.map(a => ({
+      filename: a.filename || "attachment.pdf",
+      content: a.content, // base64-encoded string
+    }));
+  }
   const r = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { "Authorization": `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to, subject, html }),
+    body: JSON.stringify(payload),
   });
   if (!r.ok) console.error("Resend error", r.status, await r.text().catch(() => ""));
 }
@@ -200,6 +207,215 @@ export function createHandler(getStore) {
     for (const b of (await d.list({ prefix: `t/${id}/` })).blobs) await d.delete(b.key);
     for (const b of (await i.list({ prefix: id + "/" })).blobs) await i.delete(b.key);
   }
+
+    // ---- Garden & Hall: plot/title/hall helpers (Issue 43) ----
+    // Section mapping: memorial category → Garden section
+    const PLOT_SECTIONS = {
+      "Family":         { slug: "east-garden",     name: "East Garden",        plotPrefix: "EG" },
+      "Veteran":        { slug: "veterans-garden", name: "Veterans' Garden",   plotPrefix: "VG" },
+      "Community hero": { slug: "west-garden",     name: "Heroes' Garden",     plotPrefix: "HG" },
+      "Child loss":     { slug: "childrens-garden",name: "Children's Garden",  plotPrefix: "CG" },
+      "Pet loss":       { slug: "pet-garden",      name: "Pet Garden",         plotPrefix: "PG" },
+    };
+    const PLOT_TIERS = {
+      basic:   { name: "Basic Plot",      priceCents: 1900,  size: "1x1" },
+      premium: { name: "Premium Plot",   priceCents: 4900,  size: "1x1" },
+      estate:  { name: "Estate Plot",     priceCents: 14900, size: "2x2" },
+      memorial:{ name: "Memorial Estate", priceCents: 39900, size: "3x3" },
+    };
+
+    async function getPlot(id) {
+      return db().get("p/" + id, { type: "json" }).catch(() => null);
+    }
+    async function getTitle(id) {
+      return db().get("vt/" + id, { type: "json" }).catch(() => null);
+    }
+    async function listPlotsByOwner(email) {
+      const { blobs } = await db().list({ prefix: "p/" });
+      const all = (await Promise.all(blobs.map((b) => db().get(b.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+      return all.filter((p) => p.ownerEmail === email);
+    }
+    async function plotForMemorial(memId) {
+      const { blobs } = await db().list({ prefix: "p/" });
+      const all = (await Promise.all(blobs.map((b) => db().get(b.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+      return all.find((p) => p.memorialId === memId && p.status !== "released") || null;
+    }
+
+    // Auto-expand the plot pool for a section if it's running low.
+    // Generates plots in sequence: e.g. east-garden-0001, east-garden-0002, ...
+    async function ensurePlotPool(category, minAvailable = 10) {
+      const section = PLOT_SECTIONS[category];
+      if (!section) return;
+      const { blobs } = await db().list({ prefix: "p/" + section.slug + "-" });
+      const existing = (await Promise.all(blobs.map((b) => db().get(b.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+      const available = existing.filter((p) => p.status === "available" && p.tier === "basic");
+      if (available.length >= minAvailable) return; // pool is fine
+      // Find the highest existing plot number and add 100 more
+      let maxNum = 0;
+      for (const p of existing) {
+        const m = p.id.match(/-(\d+)$/);
+        if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+      }
+      const addCount = 100;
+      for (let i = 1; i <= addCount; i++) {
+        const num = maxNum + i;
+        const id = `${section.slug}-${num.toString().padStart(4, "0")}`;
+        const plot = {
+          id,
+          section: section.slug,
+          sectionName: section.name,
+          plotNumber: num, // 6-digit display: "Plot 000001 East Garden" → use num
+          tier: "basic",
+          status: "available", // available | pledged | owned | released | removed
+          memorialId: null,
+          ownerEmail: null,
+          titleId: null,
+          location: { x: 50 + (num % 10) * 90, y: 50 + Math.floor(num / 10) * 90 }, // simple grid
+          pledgedAt: null,
+          ownedAt: null,
+          releasedAt: null,
+          pricePaidCents: 0,
+        };
+        await db().setJSON("p/" + id, plot);
+      }
+    }
+
+    // Auto-assign a Basic Plot to a memorial in the appropriate section.
+    // Used by the HandyPay webhook when a plan is paid, and by the retroactive admin endpoint.
+    // Returns the plot record (or null if no available plot could be found/created).
+    async function assignBasicPlot(memId, memorialName, category, ownerEmail, origin) {
+      const section = PLOT_SECTIONS[category];
+      if (!section) return null;
+      await ensurePlotPool(category, 10); // make sure there's a plot to assign
+      const { blobs } = await db().list({ prefix: "p/" + section.slug + "-" });
+      const all = (await Promise.all(blobs.map((b) => db().get(b.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+      const available = all
+        .filter((p) => p.status === "available" && p.tier === "basic")
+        .sort((a, b) => a.plotNumber - b.plotNumber);
+      if (available.length === 0) return null;
+      const plot = available[0];
+      plot.status = "owned";
+      plot.memorialId = memId;
+      plot.memorialName = memorialName;
+      plot.ownerEmail = ownerEmail;
+      plot.ownedAt = Date.now();
+      plot.pricePaidCents = 0; // Basic Plot is included with the plan
+      plot.titleId = null;
+      await db().setJSON("p/" + plot.id, plot);
+      // Issue the Virtual Title
+      const titleId = "VT-" + new Date().getFullYear() + "-" + Date.now().toString(36).toUpperCase();
+      const title = {
+        titleId,
+        issuedAt: Date.now(),
+        ownerEmail,
+        memorialName,
+        memorialId: memId,
+        plot: { id: plot.id, tier: plot.tier, sectionName: plot.sectionName, plotNumber: plot.plotNumber },
+        hall: null,
+        pricePaidCents: 0,
+        valid: true,
+        voidedAt: null,
+      };
+      await db().setJSON("vt/" + titleId, title);
+      plot.titleId = titleId;
+      await db().setJSON("p/" + plot.id, plot);
+      return plot;
+    }
+
+    // Generate the Virtual Title certificate PDF using pdf-lib.
+    // Returns a Uint8Array of the PDF bytes.
+    async function generateTitlePdf(title) {
+      const { PDFDocument, rgb } = await import("pdf-lib");
+      const pdf = await PDFDocument.create();
+      const page = pdf.addPage([595, 842]); // A4 portrait
+      const helvetica = pdf.embedStandardFont("Helvetica");
+      const helveticaBold = pdf.embedStandardFont("Helvetica-Bold");
+      const helveticaOblique = pdf.embedStandardFont("Helvetica-Oblique");
+
+      // Border
+      page.drawRectangle({ x: 30, y: 30, width: 535, height: 782, borderColor: rgb(0.03, 0.29, 0.43), borderWidth: 3 });
+      page.drawRectangle({ x: 38, y: 38, width: 519, height: 766, borderColor: rgb(0.42, 0.55, 0.62), borderWidth: 1 });
+
+      // Header: Sweet Solace seal + title
+      page.drawText("Sweet Solace", { x: 297 - helveticaBold.widthOfTextAtSize("Sweet Solace", 28) / 2, y: 750, font: helveticaBold, size: 28, color: rgb(0.03, 0.29, 0.43) });
+      page.drawText("Memorial Garden — Virtual Title", { x: 297 - helvetica.widthOfTextAtSize("Memorial Garden — Virtual Title", 14) / 2, y: 720, font: helvetica, size: 14, color: rgb(0.42, 0.55, 0.62) });
+
+      // Decorative line
+      page.drawLine({ start: { x: 100, y: 700 }, end: { x: 495, y: 700 }, thickness: 0.5, color: rgb(0.42, 0.55, 0.62) });
+
+      // Title ID
+      page.drawText("Title ID", { x: 80, y: 660, font: helvetica, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      page.drawText(title.titleId, { x: 200, y: 660, font: helveticaBold, size: 12, color: rgb(0.03, 0.29, 0.43) });
+
+      // Issued date
+      page.drawText("Issued on", { x: 80, y: 640, font: helvetica, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      page.drawText(new Date(title.issuedAt).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" }), { x: 200, y: 640, font: helveticaBold, size: 12, color: rgb(0.03, 0.29, 0.43) });
+
+      // Memorial name
+      page.drawText("In Loving Memory of", { x: 80, y: 580, font: helvetica, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      page.drawText(title.memorialName, { x: 80, y: 555, font: helveticaBold, size: 22, color: rgb(0.03, 0.29, 0.43) });
+
+      // Plot details
+      page.drawText("Plot", { x: 80, y: 500, font: helvetica, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      const plotDisplay = `Plot ${String(title.plot.plotNumber).padStart(6, "0")} ${title.plot.sectionName}`;
+      page.drawText(plotDisplay, { x: 200, y: 500, font: helveticaBold, size: 14, color: rgb(0.03, 0.29, 0.43) });
+
+      page.drawText("Tier", { x: 80, y: 480, font: helvetica, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      page.drawText(title.plot.tier.charAt(0).toUpperCase() + title.plot.tier.slice(1) + " Plot", { x: 200, y: 480, font: helveticaBold, size: 12, color: rgb(0.03, 0.29, 0.43) });
+
+      page.drawText("Plot ID", { x: 80, y: 460, font: helvetica, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      page.drawText(title.plot.id, { x: 200, y: 460, font: helveticaBold, size: 12, color: rgb(0.03, 0.29, 0.43) });
+
+      // Owner line
+      page.drawText("Registered to", { x: 80, y: 410, font: helvetica, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      page.drawText(title.ownerEmail, { x: 200, y: 410, font: helvetica, size: 11, color: rgb(0.03, 0.29, 0.43) });
+
+      // Verification line
+      page.drawText("Verify this title at", { x: 80, y: 370, font: helvetica, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      const verifyUrl = `${process.env.URL || "https://sweetsolace-memorial-garden-1.netlify.app"}/title/${title.titleId}`;
+      page.drawText(verifyUrl, { x: 200, y: 370, font: helvetica, size: 9, color: rgb(0.03, 0.45, 0.65) });
+
+      // Decorative line
+      page.drawLine({ start: { x: 100, y: 330 }, end: { x: 495, y: 330 }, thickness: 0.5, color: rgb(0.42, 0.55, 0.62) });
+
+      // Body text
+      const bodyLines = [
+        "This Virtual Title certifies that the bearer is the registered owner of the",
+        "Plot described above in the Sweet Solace Memorial Garden. The Plot is",
+        "associated with the memorial named above and is maintained in perpetuity",
+        "as part of the Sweet Solace Memorial Garden.",
+        "",
+        "This title may be verified at any time by visiting the URL above.",
+        "Transfer of this title is recorded on the Sweet Solace platform.",
+      ];
+      let y = 290;
+      for (const line of bodyLines) {
+        page.drawText(line, { x: 80, y, font: helvetica, size: 10, color: rgb(0.25, 0.25, 0.25) });
+        y -= 16;
+      }
+
+      // Footer
+      page.drawText("Sweet Solace — Making memories last forever", { x: 297 - helveticaOblique.widthOfTextAtSize("Sweet Solace — Making memories last forever", 10) / 2, y: 100, font: helveticaOblique, size: 10, color: rgb(0.42, 0.55, 0.62) });
+      page.drawText(`Issued by Sweet Solace · ${new Date().getFullYear()}`, { x: 297 - helvetica.widthOfTextAtSize(`Issued by Sweet Solace · ${new Date().getFullYear()}`, 8) / 2, y: 80, font: helvetica, size: 8, color: rgb(0.6, 0.6, 0.6) });
+
+      return await pdf.save();
+    }
+
+    // Email the title PDF to the owner on purchase / auto-assign.
+    async function emailTitlePdf(title, origin) {
+      try {
+        const pdfBytes = await generateTitlePdf(title);
+        const pdfBase64 = Buffer.from(pdfBytes).toString("base64");
+        await sendEmail({
+          to: title.ownerEmail,
+          subject: `Your Virtual Title for ${title.memorialName}'s Memorial Garden Plot`,
+          html: emailBase(`<h1>Your Virtual Title is ready 🌿</h1><p>Thank you for being part of the Sweet Solace Memorial Garden. Your Virtual Title for <b>${title.memorialName}</b>'s memorial plot is attached to this email.</p><p><b>Plot:</b> Plot ${String(title.plot.plotNumber).padStart(6, "0")} ${title.plot.sectionName}<br><b>Title ID:</b> ${title.titleId}<br><b>Tier:</b> ${title.plot.tier.charAt(0).toUpperCase() + title.plot.tier.slice(1)} Plot</p><p>You can verify this title at any time at <a href="${origin}/title/${title.titleId}">${origin}/title/${title.titleId}</a>, and manage your plot from your <a href="${origin}/my-plots">My Plots</a> page.</p><p>With love,<br>The Sweet Solace team</p>`),
+          attachments: [{ filename: `Virtual-Title-${title.titleId}.pdf`, content: pdfBase64 }],
+        });
+      } catch (e) {
+        console.error("emailTitlePdf failed", e?.message || e);
+      }
+    }
 
   // ---- sitemap ----
   async function buildSitemap(origin) {
@@ -500,6 +716,47 @@ export function createHandler(getStore) {
             await db().setJSON(userKey, u);
           }
         }
+        // Garden & Hall v1 (Issue 43): release the auto-assigned Basic Plots
+        // (pricePaidCents === 0) back to the pool, and void their titles.
+        // Per Q14: if the user's memorial was already removed (account
+        // deleted), keep the plot with a "memorial removed" placeholder
+        // rather than releasing it.
+        if (rec.email) {
+          try {
+            const plots = await listPlotsByOwner(rec.email);
+            for (const plot of plots) {
+              if (plot.pricePaidCents > 0) continue; // standalone purchase, not released on plan refund
+              // Check if the memorial still exists
+              const m = await getRec(plot.memorialId);
+              if (!m) {
+                // Memorial removed — keep the plot with a placeholder (Q14)
+                plot.status = "removed";
+                plot.releasedAt = Date.now();
+                plot.memorialName = "[memorial removed]";
+                await db().setJSON("p/" + plot.id, plot);
+                if (plot.titleId) {
+                  const title = await getTitle(plot.titleId);
+                  if (title) { title.valid = false; title.voidedAt = Date.now(); await db().setJSON("vt/" + title.titleId, title); }
+                }
+              } else {
+                // Memorial still exists — release the plot back to the pool
+                plot.status = "available";
+                plot.releasedAt = Date.now();
+                plot.memorialId = null;
+                plot.memorialName = null;
+                plot.ownerEmail = null;
+                plot.ownedAt = null;
+                const oldTitleId = plot.titleId;
+                plot.titleId = null;
+                await db().setJSON("p/" + plot.id, plot);
+                if (oldTitleId) {
+                  const title = await getTitle(oldTitleId);
+                  if (title) { title.valid = false; title.voidedAt = Date.now(); await db().setJSON("vt/" + title.titleId, title); }
+                }
+              }
+            }
+          } catch (e) { console.error("plot release on refund failed", e?.message || e); }
+        }
         // Attempt real refund via HandyPay if a payment reference is on file (best-effort)
         const hpKey = process.env.HANDYPAY_API_KEY;
         if (hpKey) {
@@ -596,6 +853,28 @@ return J({ list: userList });
         const cfg = { systemPrompt, knowledgeBase, updatedAt: Date.now() };
         await db().setJSON("site/chat-kb", cfg);
         return J({ ok: true, updatedAt: cfg.updatedAt, hasKey: !!process.env.ZAI_API_KEY });
+      }
+      // Retroactively assign plots to existing paid memorials (Q7)
+      if (b === "retroactively-assign-plots" && method === "POST") {
+        const { blobs: memBlobs } = await db().list({ prefix: "m/" });
+        const mems = (await Promise.all(memBlobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+        let assigned = 0, skipped = 0, failed = 0;
+        const origin = url.origin;
+        for (const m of mems) {
+          const existing = await plotForMemorial(m.id);
+          if (existing) { skipped++; continue; }
+          const ownerKey = "u/" + hex(m.owner.toLowerCase());
+          const u = await db().get(ownerKey, { type: "json" }).catch(() => null);
+          const plan = u?.plan || "free";
+          if (!isPaidPlan(plan)) { skipped++; continue; }
+          const plot = await assignBasicPlot(m.id, m.name, m.cat, m.owner, origin);
+          if (plot) {
+            assigned++;
+            const title = await getTitle(plot.titleId);
+            if (title) await emailTitlePdf(title, origin);
+          } else { failed++; }
+        }
+        return J({ ok: true, assigned, skipped, failed });
       }
       throw bad("Not found.", 404);
     }
@@ -727,6 +1006,112 @@ return J({ list: userList });
       }
     }
 
+
+    // ---- Garden & Hall: plot + title endpoints (Issue 43) ----
+    if (a === "plots" && !b && method === "GET") {
+      // Public: list all owned plots with memorial info
+      const { blobs } = await db().list({ prefix: "p/" });
+      const all = (await Promise.all(blobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+      const owned = all.filter((p) => p.status === "owned");
+      // For each owned plot, look up the memorial to get name + portrait + years
+      const memIds = [...new Set(owned.map((p) => p.memorialId).filter(Boolean))];
+      const mems = {};
+      for (const mid of memIds) {
+        const m = await getRec(mid);
+        if (m) mems[mid] = pub(m, me);
+      }
+      return J({ list: owned.map((p) => ({
+        id: p.id,
+        section: p.section,
+        sectionName: p.sectionName,
+        plotNumber: p.plotNumber,
+        tier: p.tier,
+        titleId: p.titleId,
+        memorialId: p.memorialId,
+        memorialName: p.memorialName,
+        memorial: mems[p.memorialId] || null,
+        ownedAt: p.ownedAt,
+      })) });
+    }
+
+    if (a === "plots" && b === "available" && method === "GET") {
+      // Public: list available (unowned) plots, optionally filtered by section + tier
+      const section = url.searchParams.get("section") || "";
+      const tier = url.searchParams.get("tier") || "basic";
+      // Auto-generate the initial pool for all sections if needed
+      for (const cat of Object.keys(PLOT_SECTIONS)) {
+        await ensurePlotPool(cat, 10);
+      }
+      const { blobs } = await db().list({ prefix: "p/" });
+      const all = (await Promise.all(blobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+      const available = all.filter((p) =>
+        p.status === "available" &&
+        (!section || p.section === section) &&
+        (!tier || p.tier === tier)
+      );
+      return J({ list: available.map((p) => ({
+        id: p.id,
+        section: p.section,
+        sectionName: p.sectionName,
+        plotNumber: p.plotNumber,
+        tier: p.tier,
+        priceCents: PLOT_TIERS[p.tier]?.priceCents || 0,
+        priceLabel: PLOT_TIERS[p.tier]?.name || p.tier,
+      })) });
+    }
+
+    if (a === "plots" && b && !c && method === "GET") {
+      // Public: one plot
+      const plot = await getPlot(b);
+      if (!plot) throw bad("Plot not found.", 404);
+      let memorial = null;
+      if (plot.memorialId) {
+        const m = await getRec(plot.memorialId);
+        if (m) memorial = pub(m, me);
+      }
+      return J({ plot, memorial });
+    }
+
+    if (a === "memorials" && b && c === "plot" && !d && method === "GET") {
+      // Public: get the plot for a memorial
+      const m = await getRec(b);
+      if (!m) throw bad("Memorial not found.", 404);
+      const plot = await plotForMemorial(b);
+      return J({ plot });
+    }
+
+    if (a === "titles" && b && !c && method === "GET") {
+      // Public: title verification (shows memorial name per Q5)
+      const title = await getTitle(b);
+      if (!title) throw bad("Title not found.", 404);
+      return J({
+        titleId: title.titleId,
+        issuedAt: title.issuedAt,
+        memorialName: title.memorialName,
+        memorialId: title.memorialId,
+        plot: title.plot,
+        hall: title.hall,
+        valid: title.valid,
+        voidedAt: title.voidedAt,
+        // NOTE: ownerEmail is intentionally NOT returned on the public endpoint
+      });
+    }
+
+    if (a === "titles" && b && c === "certificate.pdf" && !d && method === "GET") {
+      // Owner-only: download the title PDF
+      const title = await getTitle(b);
+      if (!title) throw bad("Title not found.", 404);
+      if (!me || me.e !== title.ownerEmail) throw bad("Only the title owner can download the certificate.", 403);
+      const pdfBytes = await generateTitlePdf(title);
+      return new Response(pdfBytes, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `attachment; filename="Virtual-Title-${title.titleId}.pdf"`,
+        },
+      });
+    }
+
     if (a === "webhook" && method === "POST") {
       const raw = await req.text();
       const secret = process.env.HANDYPAY_WEBHOOK_SECRET;
@@ -755,6 +1140,27 @@ return J({ list: userList });
           const key = "u/" + hex(email);
           const u = await db().get(key, { type: "json" });
           if (u) { u.plan = plan; u.planDate = Date.now(); await db().setJSON(key, u); }
+        }
+        // Garden & Hall v1 (Issue 43): auto-assign a Basic Plot to every paid
+        // memorial this user owns that doesn't already have one. Lifetime = 1,
+        // Family = up to 5. This honours Q10 (Lifetime includes a Basic Plot) and
+        // Q11 (Family includes a Basic Plot per memorial).
+        if (email) {
+          try {
+            const { blobs: memBlobs } = await db().list({ prefix: "m/" });
+            const mems = (await Promise.all(memBlobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+            const userMems = mems.filter((m) => m.owner === email);
+            const origin = url.origin;
+            for (const m of userMems) {
+              const existing = await plotForMemorial(m.id);
+              if (existing) continue; // already has a plot
+              const plot = await assignBasicPlot(m.id, m.name, m.cat, email, origin);
+              if (plot && plot.titleId) {
+                const title = await getTitle(plot.titleId);
+                if (title) await emailTitlePdf(title, origin); // per Q4: auto-email the PDF
+              }
+            }
+          } catch (e) { console.error("plot auto-assign on payment failed", e?.message || e); }
         }
       }
       // Refund events — reset the user's plan to "free"
