@@ -1,0 +1,13 @@
+{
+  "name": "sweet-solace",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@netlify/blobs": "^8.1.0",
+    "z-ai-web-dev-sdk": "^0.0.18",
+    "pdf-lib": "^1.17.1"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}
