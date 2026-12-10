@@ -114,7 +114,7 @@ export function createHandler(getStore) {
   const im = () => getStore({ name: "sweetsolace-img", consistency: "strong" });
 
   const J = (o, status = 200, extra = {}) =>
-    new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra } });
+    new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", ...extra } });
 
   // ---- sessions ----
   const secret = () => {
