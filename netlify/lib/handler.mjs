@@ -1073,11 +1073,11 @@ return J({ list: userList });
     }
 
     if (a === "memorials" && b && c === "plot" && !d && method === "GET") {
-      // Public: get the plot for a memorial
+      // Public: get the plot for a memorial (with memorial data for the Garden site)
       const m = await getRec(b);
       if (!m) throw bad("Memorial not found.", 404);
       const plot = await plotForMemorial(b);
-      return J({ plot });
+      return J({ plot, memorial: pub(m, null) });
     }
 
     if (a === "titles" && b && !c && method === "GET") {
