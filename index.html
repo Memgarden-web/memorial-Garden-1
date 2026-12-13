@@ -85,6 +85,7 @@ const GARDEN_URL='https://sweetsolace-memorial-garden-2.netlify.app/';
 const gardenPlotUrl=(id)=>{const m=getM(id);return GARDEN_URL+'?memorial='+encodeURIComponent(id)+(isOwner(m)?'&claim=1':'');};
 
 
+
 function dashboardPage(id){
   const m=getM(id);if(!m&&!DB.det[id])return `<div class="animate-pulse max-w-3xl mx-auto px-4 py-16 space-y-4"><div class="h-8 bg-sky-100 dark:bg-neutral-800 rounded w-48"></div><div class="h-48 bg-sky-50 dark:bg-neutral-800 rounded-2xl"></div></div>`;if(!m||!isOwner(m))return locked();
   const d={c:0,t:[],ev:[],ph:[],vid:[],coEditors:[],v:0,music:'',musicOn:false,musicVolume:0.25,isPrivate:false,tributeMode:'open',...(DB.det[id]||{})};
