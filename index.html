@@ -1,8 +1,8 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Sweet Solace — Online Memorial Websites</title><meta name="description" content="Create a beautiful online memorial website to preserve and share memories of your loved one."><meta property="og:type" content="website"><meta property="og:title" content="Sweet Solace — Online Memorial Websites"><meta property="og:description" content="Preserve and share memories of your loved one."><link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🕊️</text></svg>">
 <base href="/"><meta name="theme-color" content="#0ea5e9"><link rel="stylesheet" href="/styles.css">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
 <style>:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{font-family:Inter,system-ui,sans-serif}.fade{animation:f .4s ease}@keyframes f{from{opacity:0;transform:translateY(8px)}to{opacity:1}}</style></head>
-<body class="bg-white dark:bg-neutral-950 text-slate-700 dark:text-neutral-200"><form name="contact" data-netlify="true" netlify-honeypot="bot-field" hidden><input name="name"><input name="email"><textarea name="message"></textarea><input name="bot-field"></form><div id="app"></div>
+<body class="bg-white dark:bg-neutral-950 text-slate-700 dark:text-neutral-200"><form name="contact" data-netlify="true" netlify-honeypot="bot-field" hidden=""><input name="name"><input name="email"><textarea name="message"></textarea><input name="bot-field"></form><div id="app"></div>
 <script>
 const SITE={email:'admin@kwickbiz.biz'};
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -220,7 +220,7 @@ function dashboardPage(id){
   <!-- The Garden -->
   <div class="${box} border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20">
     <h2 class="${hd} text-emerald-800 dark:text-emerald-300">🌿 The Memorial Garden</h2>
-    <p class="text-sm text-slate-500 mt-2">The Memorial Garden is a unique digital space — each plot and Memorial Hall is linked to a memorial and owned as a piece of digital real estate. Visit the Garden to claim and manage the plot for this memorial.</p>
+    <p class="text-sm text-slate-500 mt-2">The Memorial Garden is a unique digital space — each plot is linked to a registered memorial and comes with an optional extended Garden space or Luxury Hall space, depending on the level of love you wish to extend and preserve. Visit the Garden to claim and manage the plot for this memorial.</p>
     <a href="${GARDEN_URL}" target="_blank" rel="noopener" class="inline-block mt-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm px-6 py-3">VISIT THE GARDEN</a>
   </div>
 </div>`)}
@@ -629,4 +629,5 @@ document.addEventListener('click', () => {
   if (chatAttentionTimer) clearTimeout(chatAttentionTimer);
   chatAttentionTimer = setTimeout(chatAttention, 15000);
 }, true);
-</script></body></html>
+</script>
+</body></html>
