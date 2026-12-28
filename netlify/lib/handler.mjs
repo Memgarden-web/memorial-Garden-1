@@ -8,8 +8,30 @@ const scrypt = promisify(crypto.scrypt);
 const SEED = new Set(["bruce-warburton","richard-john-parrott","francis-zvomuya","nguby-naz-ngu","jinny-henson","margaret-ellis","theodore-p-hill","claire-bennett"]);
 const CATS = new Set(["Family","Veteran","Community hero","Child loss","Pet loss"]);
 const MAXIMG = 400_000, DAY = 864e5, PAGE = 24;
+const API_VERSION = 2;
 const hex = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 const rid = (n = 4) => crypto.randomBytes(n).toString("hex");
+
+// ---- Host Garden passcode ----
+// Each memorial gets one stable Host passcode (MEM-XXXX). It is derived with
+// an HMAC so the Sweet Solace dashboard and the Memorial Garden site always
+// agree on the same code without storing or syncing it. Set the SAME
+// GARDEN_PASSCODE_SECRET in both Netlify sites to make the code private and
+// unguessable; with no env var both sites fall back to the built-in default.
+const GARDEN_PASSCODE_FALLBACK = "sweet-solace-garden-host-2026";
+const gardenMac = (memorialId, secret) => crypto.createHmac("sha256", secret)
+  .update("garden-host:" + String(memorialId))
+  .digest("hex")
+  .toUpperCase();
+// Full-length token used server-to-server by the Garden. It exists only when
+// the shared secret is configured, so a private memorial can never be read
+// with a token derived from the public fallback.
+const gardenTokenFor = (memorialId) => {
+  const secret = (process.env.GARDEN_PASSCODE_SECRET || "").trim();
+  return secret ? gardenMac(memorialId, secret) : "";
+};
+const gardenPasscodeFor = (memorialId) =>
+  "MEM-" + (gardenTokenFor(memorialId) || gardenMac(memorialId, GARDEN_PASSCODE_FALLBACK)).slice(0, 4);
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const bad = (m, s = 400) => new HttpError(s, m);
@@ -1254,7 +1276,13 @@ return J({ list: userList });
     // the memorial is treated as "Not found" — so the direct link no
     // longer reveals it. Owners must be signed in to view their own
     // private memorials.
-    if (rec && rec.isPrivate && (!me || rec.owner !== me.e)) {
+    // The Memorial Garden server may also present its signed per-memorial
+    // token (derived from GARDEN_PASSCODE_SECRET) so it can provision a
+    // private plot on the owner's behalf. The short MEM-XXXX code alone is
+    // never accepted here — only the full 64-char token.
+    const gardenToken = (url.searchParams.get("gardenToken") || "").trim().toUpperCase();
+    const gardenTokenOk = !!gardenToken && gardenToken === gardenTokenFor(b);
+    if (rec && rec.isPrivate && (!me || rec.owner !== me.e) && !gardenTokenOk) {
       throw bad("Not found.", 404);
     }
 
@@ -1271,7 +1299,11 @@ return J({ list: userList });
         // whether to show the Videos tab to visitors (visitors can view
         // videos on paid-plan memorials but can't upload).
         const memOwnerPlan = rec ? await userPlan(rec.owner) : "free";
-        return J({ m: rec ? pub(rec, me) : null, stats: { c: st.c, v: st.v, t: tFiltered, ev: rec ? rec.events : [], ph: photos, vid: rec ? (Array.isArray(rec.videos) ? rec.videos : []) : [], music: rec?.music||"", musicOn: !!rec?.musicOn, musicVolume: typeof rec?.musicVolume === "number" ? rec.musicVolume : 0.25, tributeMode: rec?.tributeMode||"open", coEditors: rec ? (Array.isArray(rec.coEditors) ? rec.coEditors : []) : [], ownerPlan: memOwnerPlan } });
+        // The Host Garden passcode is owner-only: it is included in the
+        // payload solely when the signed-in user owns this memorial. Visitors
+        // and other signed-in accounts never receive it.
+        const gardenPasscode = isMine ? gardenPasscodeFor(b) : "";
+        return J({ m: rec ? pub(rec, me) : null, apiVersion: API_VERSION, stats: { c: st.c, v: st.v, t: tFiltered, ev: rec ? rec.events : [], ph: photos, vid: rec ? (Array.isArray(rec.videos) ? rec.videos : []) : [], music: rec?.music||"", musicOn: !!rec?.musicOn, musicVolume: typeof rec?.musicVolume === "number" ? rec.musicVolume : 0.25, tributeMode: rec?.tributeMode||"open", coEditors: rec ? (Array.isArray(rec.coEditors) ? rec.coEditors : []) : [], ownerPlan: memOwnerPlan, gardenPasscode } });
       }
       if (method === "PATCH") {
         const r = await owned(b, me), j = await body();
