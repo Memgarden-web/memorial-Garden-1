@@ -1,51 +1,5 @@
-[build]
-publish = "."
-
-[[headers]]
-for = "/*"
-
-  [headers.values]
-  X-Content-Type-Options = "nosniff"
-  X-Frame-Options = "SAMEORIGIN"
-  Referrer-Policy = "strict-origin-when-cross-origin"
-
-[[headers]]
-for = "/styles.css"
-
-  [headers.values]
-  Cache-Control = "public, max-age=3600"
-
 [[redirects]]
-from = "/images/*"
-to = "https://res.cloudinary.com/l5j9fgyk/image/fetch/f_auto,q_auto/https://sweetsolace-memorial-garden-1.netlify.app/cld-assets/images/:splat?_a=BBFAAAAA0"
-status = 302
-force = true
-
-[[redirects]]
-from = "/cld-assets/images/*"
-to = "/images/:splat"
-status = 200
-force = true
-
-[[redirects]]
-from = "/api/*"
-to = "/.netlify/functions/api/:splat"
-status = 200
-force = true
-
-[[redirects]]
-from = "/webhook/handypay"
-to = "/.netlify/functions/api/webhook"
-status = 200
-force = true
-
-[[redirects]]
-from = "/*"
-to = "/index.html"
-status = 200
-
-[context]
-
-  [context.production]
-
-  [context.main]
+  from = "/api/memorials/:id/garden-passcode"
+  to = "https://sweetsolace-memorial-garden-2.netlify.app/.netlify/functions/memorial?memorial=:id&action=passcode"
+  status = 200
+  force = true
