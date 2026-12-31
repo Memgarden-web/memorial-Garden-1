@@ -8,6 +8,7 @@ const scrypt = promisify(crypto.scrypt);
 const SEED = new Set(["bruce-warburton","richard-john-parrott","francis-zvomuya","nguby-naz-ngu","jinny-henson","margaret-ellis","theodore-p-hill","claire-bennett"]);
 const CATS = new Set(["Family","Veteran","Community hero","Child loss","Pet loss"]);
 const MAXIMG = 400_000, DAY = 864e5, PAGE = 24;
+const API_VERSION = 2;
 const hex = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 const rid = (n = 4) => crypto.randomBytes(n).toString("hex");
 
@@ -438,6 +439,38 @@ export function createHandler(getStore) {
       }
     }
 
+  // ---- Sweet Solace network integration ----
+  // The Memorial Shop (sweetsolace-shop) is the central payment hub: plan
+  // upgrades, hall emblems and shop items are all paid there with a single
+  // HandyPay arrangement. These helpers keep the Wall in sync with it.
+  const SHOP_URL = (process.env.SHOP_URL || "https://sweetsolace-shop.netlify.app").replace(/\/$/, "");
+  const bridgeSecret = () => (process.env.SHOP_BRIDGE_SECRET || process.env.HANDYPAY_WEBHOOK_SECRET || "").trim();
+
+  // Shared plan-application logic: used by the HandyPay webhook AND by the
+  // checkout-confirm endpoint (the buyer returning from the Shop checkout).
+  async function applyPaidPlan(email, plan, origin) {
+    if (!email || !plan) return;
+    const key = "u/" + hex(email);
+    const u = await db().get(key, { type: "json" });
+    if (u) { u.plan = plan; u.planDate = Date.now(); await db().setJSON(key, u); }
+    // Auto-assign a Basic Plot to every paid memorial this user owns that
+    // doesn't already have one (Lifetime = 1, Family = up to 5).
+    try {
+      const { blobs: memBlobs } = await db().list({ prefix: "m/" });
+      const mems = (await Promise.all(memBlobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
+      const userMems = mems.filter((m) => m.owner === email);
+      for (const m of userMems) {
+        const existing = await plotForMemorial(m.id);
+        if (existing) continue; // already has a plot
+        const plot = await assignBasicPlot(m.id, m.name, m.cat, email, origin);
+        if (plot && plot.titleId) {
+          const title = await getTitle(plot.titleId);
+          if (title) await emailTitlePdf(title, origin);
+        }
+      }
+    } catch (e) { console.error("plot auto-assign on payment failed", e?.message || e); }
+  }
+
   // ---- sitemap ----
   async function buildSitemap(origin) {
     const { blobs } = await db().list({ prefix: "m/" });
@@ -518,6 +551,35 @@ export function createHandler(getStore) {
       const errMsg = data?.error?.message || data?.message || `HTTP ${r.status}`;
       console.error("HandyPay error", r.status, errMsg);
       throw bad(`Payment session could not be created: ${errMsg}. Please try again or contact admin@kwickbiz.biz.`, 502);
+    }
+
+    // ---- checkout confirmation from the Shop's central checkout page ----
+    // The buyer returns to /plans?upgraded=<plan>&session_id=<id>; the page
+    // calls this so the plan is applied immediately even if the webhook is
+    // late or missing. The session is verified against HandyPay with this
+    // site's own key (same merchant account as the Shop).
+    if (a === "checkout-confirm" && method === "POST") {
+      if (!me) throw bad("Please sign in.", 401);
+      const j = await body();
+      const sid = String(j.session_id || "").trim();
+      if (!/^[A-Za-z0-9_-]{4,150}$/.test(sid)) throw bad("Invalid session id.");
+      const hpKey = process.env.HANDYPAY_API_KEY;
+      if (!hpKey) throw bad("Payment is not yet configured on this site.", 503);
+      const r = await fetch(`https://api.handypay.me/api/v1/payment-sessions/${encodeURIComponent(sid)}`, {
+        headers: { Authorization: `Bearer ${hpKey}`, Accept: "application/json" },
+      });
+      let data = {};
+      try { data = await r.json(); } catch (_) {}
+      const s = (data && (data.data || data)) || {};
+      const status = String(s.payment_status || s.status || "unknown").toLowerCase();
+      const paid = ["paid", "complete", "completed", "succeeded"].includes(status);
+      if (!r.ok || !paid) return J({ ok: true, status, applied: false });
+      const md = s.metadata || {};
+      const plan = ["lifetime", "family"].includes(md.plan) ? md.plan : null;
+      const buyer = String(md.email || md.customer_email || "").toLowerCase();
+      if (!plan || !buyer || buyer !== me.e) return J({ ok: true, status, applied: false });
+      await applyPaidPlan(me.e, plan, origin);
+      return J({ ok: true, status, applied: true, plan });
     }
 
     if (a === "sitemap" && method === "GET") {
@@ -667,7 +729,7 @@ export function createHandler(getStore) {
         // our API (bypassing the API's request-size limit).
         const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || "").trim();
         const uploadPreset = (process.env.CLOUDINARY_UPLOAD_PRESET || "").trim();
-        return J({ config: { plans: cfg.plans || DEFAULT_PLANS, tagline: cfg.tagline || "", supportEmail: cfg.supportEmail || "admin@kwickbiz.biz", cloudinary: { cloudName, uploadPreset } } });
+        return J({ config: { plans: cfg.plans || DEFAULT_PLANS, tagline: cfg.tagline || "", supportEmail: cfg.supportEmail || "admin@kwickbiz.biz", cloudinary: { cloudName, uploadPreset }, shopUrl: SHOP_URL } });
       }
       if (b === "plan" && method === "PATCH") {
         requireOwner();
@@ -705,6 +767,17 @@ export function createHandler(getStore) {
       const reason = str(j.reason || "No reason given.", 1000, 0);
       const rid_ = rid(8);
       await db().setJSON("refund/" + rid_, { id: rid_, email: me.e, plan, reason, date: Date.now(), status: "pending" });
+      // Mirror the request into the Shop's central refund queue (the Shop is
+      // the network's money centre). Fire-and-forget: if the Shop is briefly
+      // unavailable the local queue above still works.
+      const secret = bridgeSecret();
+      if (secret) {
+        fetch(`${SHOP_URL}/.netlify/functions/shop?action=record-request`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-bridge-secret": secret },
+          body: JSON.stringify({ source: "wall", email: me.e, plan, reason, date: Date.now() }),
+        }).catch((e) => console.error("shop refund mirror failed", e?.message || e));
+      }
       return J({ ok: true }, 201);
     }
 
@@ -1157,32 +1230,7 @@ return J({ list: userList });
         const d = ev.data || {};
         const email = (d.customer_email || d.metadata?.email || "").toLowerCase();
         const plan  = d.metadata?.plan || "lifetime";
-        if (email) {
-          const key = "u/" + hex(email);
-          const u = await db().get(key, { type: "json" });
-          if (u) { u.plan = plan; u.planDate = Date.now(); await db().setJSON(key, u); }
-        }
-        // Garden & Hall v1 (Issue 43): auto-assign a Basic Plot to every paid
-        // memorial this user owns that doesn't already have one. Lifetime = 1,
-        // Family = up to 5. This honours Q10 (Lifetime includes a Basic Plot) and
-        // Q11 (Family includes a Basic Plot per memorial).
-        if (email) {
-          try {
-            const { blobs: memBlobs } = await db().list({ prefix: "m/" });
-            const mems = (await Promise.all(memBlobs.map((x) => db().get(x.key, { type: "json" }).catch(() => null)))).filter(Boolean);
-            const userMems = mems.filter((m) => m.owner === email);
-            const origin = url.origin;
-            for (const m of userMems) {
-              const existing = await plotForMemorial(m.id);
-              if (existing) continue; // already has a plot
-              const plot = await assignBasicPlot(m.id, m.name, m.cat, email, origin);
-              if (plot && plot.titleId) {
-                const title = await getTitle(plot.titleId);
-                if (title) await emailTitlePdf(title, origin); // per Q4: auto-email the PDF
-              }
-            }
-          } catch (e) { console.error("plot auto-assign on payment failed", e?.message || e); }
-        }
+        if (email) await applyPaidPlan(email, plan, origin);
       }
       // Refund events — reset the user's plan to "free"
       const refundEvents = ["refund.succeeded", "refund.completed", "charge.refunded",
@@ -1302,7 +1350,7 @@ return J({ list: userList });
         // payload solely when the signed-in user owns this memorial. Visitors
         // and other signed-in accounts never receive it.
         const gardenPasscode = isMine ? gardenPasscodeFor(b) : "";
-        return J({ m: rec ? pub(rec, me) : null, stats: { c: st.c, v: st.v, t: tFiltered, ev: rec ? rec.events : [], ph: photos, vid: rec ? (Array.isArray(rec.videos) ? rec.videos : []) : [], music: rec?.music||"", musicOn: !!rec?.musicOn, musicVolume: typeof rec?.musicVolume === "number" ? rec.musicVolume : 0.25, tributeMode: rec?.tributeMode||"open", coEditors: rec ? (Array.isArray(rec.coEditors) ? rec.coEditors : []) : [], ownerPlan: memOwnerPlan, gardenPasscode } });
+        return J({ m: rec ? pub(rec, me) : null, apiVersion: API_VERSION, stats: { c: st.c, v: st.v, t: tFiltered, ev: rec ? rec.events : [], ph: photos, vid: rec ? (Array.isArray(rec.videos) ? rec.videos : []) : [], music: rec?.music||"", musicOn: !!rec?.musicOn, musicVolume: typeof rec?.musicVolume === "number" ? rec.musicVolume : 0.25, tributeMode: rec?.tributeMode||"open", coEditors: rec ? (Array.isArray(rec.coEditors) ? rec.coEditors : []) : [], ownerPlan: memOwnerPlan, gardenPasscode } });
       }
       if (method === "PATCH") {
         const r = await owned(b, me), j = await body();

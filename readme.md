@@ -125,3 +125,47 @@ a one-time-payment service with no formal returns law covering it.
 
 ## Rebuild CSS
 `npx tailwindcss@3.4.17 -i tailwind-input.css -o styles.css --content index.html --minify`
+
+---
+
+## Integration update — the Shop as the network's money centre
+
+This site now works hand-in-hand with the other three Sweet Solace sites:
+
+### 1. Plan upgrades go through the central Shop
+The **UPGRADE** buttons no longer create a HandyPay session here. They send
+the buyer to the **Memorial Shop's central checkout page**
+(`sweetsolace-shop.netlify.app/checkout.html`) with the plan, amount and the
+buyer's email. The Shop creates the single HandyPay payment session for the
+whole network and returns the buyer to `/#/plans?upgraded=<plan>&session_id=…`.
+
+The plan is then applied **twice for safety** (both paths are idempotent):
+- the page calls the new `POST /api/checkout-confirm` endpoint, which
+  verifies the session directly with HandyPay and applies the plan +
+  auto-assigns Garden plots, or
+- the Shop's webhook forward hits the existing `POST /api/webhook`.
+
+### 2. Refund requests are mirrored to the Shop
+When a user submits `/request-refund`, the request is still stored locally
+for the Site Admin panel, and it is **also sent automatically to the Shop's
+central Refunds queue** (Accounting → Refunds). Approving or converting it
+to Shop Credit can be done from either place; both notify this site to
+reset the plan via the shared webhook secret.
+
+### 3. Garden links carry the Host passcode and the memorial's category
+The Dashboard's **VISIT THE GARDEN** button (and every Garden link the site
+builds) now includes:
+- `pass=MEM-XXXX` — so the creator lands in Host mode on the Plot site
+  without re-typing the code, and the Plot/Hall/Pets pages pass it along to
+  each other automatically.
+- `cat=<category>` — so the Memorial Shop preselects the correct stock
+  compartment (Child loss → Kids, Pet loss → Pets, others → Adult).
+
+### New / updated environment variables
+| Variable | Required | Notes |
+|---|---|---|
+| `SHOP_URL` | Optional | Defaults to `https://sweetsolace-shop.netlify.app`. Set it if you rename the Shop site |
+| `SHOP_BRIDGE_SECRET` | Optional | Shared secret used to talk to the Shop. Defaults to `HANDYPAY_WEBHOOK_SECRET` — set the **same value on the Wall and the Shop** |
+
+Everything else (accounts, memorials, tributes, plots, titles, admin) is
+unchanged — same UI, same URLs, same database.
