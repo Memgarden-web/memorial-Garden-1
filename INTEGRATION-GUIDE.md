@@ -171,3 +171,49 @@ Since you asked for ideas to make the product more practical:
 4. When you're ready for **plot upgrades** (Premium/Estate plots the Wall
    already advertises as "coming soon"), they can be added as Shop items
    in the relevant compartment — the plumbing is already in place.
+
+---
+
+## Update 2 — what's new in this release
+
+### 1. The "Back to Memorial" button is now unmissable
+When the Shop opens in its own window from another Sweet Solace space, the
+return button at the top is now a solid gold button with a gentle pulsing
+glow — nobody gets lost on the way back.
+
+### 2. Pets Paradise purchases got the full treatment
+- **Quantity selection** — a − / + stepper on every item card (works for
+  Shop items and Hall emblems too).
+- **Delivery choice at purchase time** — creators pick one of three:
+  **Place Immediately** (unlocked for placement right away), **Send to
+  Basket** (for later), or **Convert to Store Credit**.
+- **The Owner Basket** now has three clear actions per item:
+  **🪄 Place**, **🪙 To Credit** and **✕ Remove**, with quantities shown.
+- The in-page Shop is the purchase path again (the "Open Shop" button on
+  Pets Paradise), with the full central Shop one click away via
+  "🛍️ Browse the full Memorial Shop".
+
+### 3. Passcode reliability on Pets Paradise / the Hall
+The MEM-XXXX passcode now verifies against this site's service with an
+**automatic fallback to the Memorial Plot site's service**, plus clear
+messages when something is wrong (wrong code vs. service misconfigured).
+After the Plot package from this release is deployed, the passcode works
+everywhere even if one site's service is down.
+
+### 4. Buyers return to where they started
+A bug was fixed where a buyer returning from HandyPay could land on the
+Shop's home page instead of the page they came from. The checkout now
+carries the full context through the payment round-trip.
+
+### 5. Shop Credit got easier to use
+- **"Convert this purchase to Shop Credit"** checkbox at checkout (any
+  purchase except Wall plans) — the claim code is displayed right after
+  payment.
+- After using credit once, the email + claim code are remembered on that
+  device and auto-filled next time.
+- Admins get **📋 Copy code** and a ready-to-send customer message in the
+  Credits tab, and refund-to-credit conversions show the claim code.
+
+**Where to find a claim code:** Site-Admin → 🪙 Credits → enter the
+customer's email. Customers receive it from you when you grant credit or
+convert a refund, or see it on-screen when they convert a purchase.
